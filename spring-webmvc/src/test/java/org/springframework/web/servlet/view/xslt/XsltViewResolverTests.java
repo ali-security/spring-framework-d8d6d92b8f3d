@@ -20,10 +20,12 @@ import java.util.Locale;
 
 import org.junit.jupiter.api.Test;
 
+import org.springframework.context.ApplicationContextException;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.util.ClassUtils;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 /**
  * @author Rob Harrop
@@ -47,5 +49,37 @@ public class XsltViewResolverTests {
 		XsltView view = (XsltView) viewResolver.resolveViewName(viewName, Locale.ENGLISH);
 		assertThat(view).as("View should not be null").isNotNull();
 		assertThat(view.getUrl()).as("Incorrect URL").isEqualTo((prefix + viewName + suffix));
+	}
+
+	@Test
+	public void resolveViewWithInvalidStylesheetLocation() throws Exception {
+		StaticApplicationContext ctx = new StaticApplicationContext();
+		ctx.refresh();
+
+		XsltViewResolver viewResolver = new XsltViewResolver();
+		viewResolver.setPrefix("/" + ClassUtils.classPackageAsResourcePath(getClass()) + "/");
+		viewResolver.setSuffix(".xsl");
+		viewResolver.setApplicationContext(ctx);
+
+		assertThat(viewResolver.resolveViewName("products", Locale.ENGLISH)).isNotNull();
+		assertInvalidViewName(viewResolver, "../xslt/products");
+		assertInvalidViewName(viewResolver, "..\\xslt\\products");
+		assertInvalidViewName(viewResolver, "%2e%2e/xslt/products");
+
+		XsltViewResolver noPrefixViewResolver = new XsltViewResolver();
+		noPrefixViewResolver.setSuffix(".xsl");
+		noPrefixViewResolver.setApplicationContext(ctx);
+
+		assertInvalidViewName(noPrefixViewResolver, "http://example.org/evil");
+		assertInvalidViewName(noPrefixViewResolver, "file:products");
+		assertInvalidViewName(noPrefixViewResolver, "/file:products");
+		assertInvalidViewName(noPrefixViewResolver, "classpath:org/springframework/web/servlet/view/xslt/products");
+	}
+
+	private void assertInvalidViewName(XsltViewResolver viewResolver, String viewName) {
+		assertThatExceptionOfType(ApplicationContextException.class)
+				.as(viewName)
+				.isThrownBy(() -> viewResolver.resolveViewName(viewName, Locale.ENGLISH))
+				.withMessageStartingWith("Invalid XSLT stylesheet location");
 	}
 }

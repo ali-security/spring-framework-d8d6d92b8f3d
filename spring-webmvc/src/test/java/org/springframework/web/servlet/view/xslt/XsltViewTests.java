@@ -33,8 +33,11 @@ import org.dom4j.Document;
 import org.dom4j.Element;
 import org.dom4j.io.SAXReader;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.xml.sax.SAXException;
 
+import org.springframework.context.ApplicationContextException;
 import org.springframework.context.support.StaticApplicationContext;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
@@ -44,6 +47,7 @@ import org.springframework.web.testfixture.servlet.MockHttpServletResponse;
 import static java.util.Collections.emptyMap;
 import static java.util.Collections.singletonMap;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 /**
@@ -153,6 +157,111 @@ public class XsltViewTests {
 		assertHtmlOutput(this.response.getContentAsString());
 		assertThat(this.response.getContentAsString().contains("Product List")).isTrue();
 
+	}
+
+	@Test
+	public void rejectsStylesheetLocationWithPrefixWithoutSlash() {
+		assertInvalidStylesheetLocation("classpath:org/springframework/web/servlet/view/xslt/products.xsl");
+		assertInvalidStylesheetLocation("/classpath:org/springframework/web/servlet/view/xslt/products.xsl");
+		assertInvalidStylesheetLocation("url:file:products.xsl");
+		assertInvalidStylesheetLocation("file:%2e%2e/products.xsl");
+		assertInvalidStylesheetLocation("file%3aproducts.xsl");
+		assertInvalidStylesheetLocation("/file%253aproducts.xsl");
+	}
+
+	@Test
+	public void rejectsStylesheetLocationWithParentTraversal() {
+		assertInvalidStylesheetLocation("/org/springframework/web/servlet/view/xslt/../xslt/products.xsl");
+		assertInvalidStylesheetLocation("classpath:org/springframework/web/servlet/view/xslt/../xslt/products.xsl");
+		assertInvalidStylesheetLocation("/WEB-INF/../../etc/x.xsl");
+		assertInvalidStylesheetLocation("classpath:../x.xsl");
+		assertInvalidStylesheetLocation("//org//springframework//..//x.xsl");
+	}
+
+	@Test
+	public void rejectsStylesheetLocationWithBackslashTraversal() {
+		assertInvalidStylesheetLocation("/org/springframework/web/servlet/view/xslt/..\\xslt/products.xsl");
+		assertInvalidStylesheetLocation(
+				"\\org\\springframework\\web\\servlet\\view\\xslt\\..\\xslt\\products.xsl");
+		assertInvalidStylesheetLocation("\\..\\x.xsl");
+	}
+
+	@Test
+	public void rejectsStylesheetLocationWithEncodedTraversal() {
+		assertInvalidStylesheetLocation("/org/springframework/web/servlet/view/xslt/%2e%2e/xslt/products.xsl");
+		assertInvalidStylesheetLocation("/org/springframework/web/servlet/view/xslt/%2e%2e%5cxslt/products.xsl");
+		assertInvalidStylesheetLocation("/org/springframework/web/servlet/view/xslt/%252e%252e/xslt/products.xsl");
+		assertInvalidStylesheetLocation("%2e%2e/x.xsl");
+		assertInvalidStylesheetLocation("%252e%252e%252fx.xsl");
+		assertInvalidStylesheetLocation("%5c..%5cx.xsl");
+		assertInvalidStylesheetLocation("/%57EB-INF/x.xsl");
+	}
+
+	@Test
+	public void rejectsStylesheetLocationInWebInfOrMetaInf() {
+		assertInvalidStylesheetLocation("/WEB-INF/xsl/products.xsl");
+		assertInvalidStylesheetLocation("/web-inf/views/products.xsl");
+		assertInvalidStylesheetLocation("/META-INF/x.xsl");
+		assertInvalidStylesheetLocation("/Meta-Inf/products.xsl");
+		assertInvalidStylesheetLocation("META-INF/MANIFEST.MF");
+	}
+
+	@Test
+	public void rejectsStylesheetLocationGivenAsUrl() throws Exception {
+		String fileUrl = new ClassPathResource("products.xsl", getClass()).getURL().toExternalForm();
+		assertThat(fileUrl).matches("^(file|jar):.*");
+		assertInvalidStylesheetLocation(fileUrl);
+		assertInvalidStylesheetLocation("file:/tmp/products.xsl");
+		assertInvalidStylesheetLocation("/file:/tmp/products.xsl");
+		assertInvalidStylesheetLocation("//file:/tmp/products.xsl");
+		assertInvalidStylesheetLocation("/file%3a/tmp/products.xsl");
+		assertInvalidStylesheetLocation("url:file:/etc/passwd");
+		assertInvalidStylesheetLocation("/url:/tmp/products.xsl");
+		assertInvalidStylesheetLocation("http://example.org/products.xsl");
+		assertInvalidStylesheetLocation("classpath:/org/springframework/web/servlet/view/xslt/products.xsl");
+	}
+
+	@Test
+	public void rejectsBlankStylesheetLocation() {
+		assertInvalidStylesheetLocation("   ");
+		assertInvalidStylesheetLocation("%20");
+	}
+
+	@Test
+	public void rejectsInvalidStylesheetLocationWhenRenderingWithoutCache() {
+		XsltView view = new XsltView();
+		view.setUrl("\\org\\springframework\\web\\servlet\\view\\xslt\\..\\xslt\\products.xsl");
+		view.setCacheTemplates(false);
+		view.setApplicationContext(new StaticApplicationContext());
+
+		Map<String, Object> model = new HashMap<>();
+		model.put("someKey", getProductDataResource());
+		assertThatExceptionOfType(ApplicationContextException.class)
+				.isThrownBy(() -> view.render(model, this.request, this.response))
+				.withMessageStartingWith("Invalid XSLT stylesheet location");
+	}
+
+	@Test
+	public void normalizedStylesheetLocationStillLoads() throws Exception {
+		XsltView view = getXsltView("\\org\\springframework\\web\\servlet\\view\\xslt\\products.xsl");
+		Map<String, Object> model = new HashMap<>();
+		model.put("someKey", getProductDataResource());
+		view.render(model, this.request, this.response);
+		assertHtmlOutput(this.response.getContentAsString());
+	}
+
+	private void assertInvalidStylesheetLocation(String url) {
+		assertThatExceptionOfType(ApplicationContextException.class)
+				.isThrownBy(() -> getXsltView(url))
+				.withMessageContaining("Invalid XSLT stylesheet location");
+	}
+
+	@ParameterizedTest
+	@ValueSource(strings = {"file:products.xsl", "/file:products.xsl"})
+	void invalidStylesheetLocation(String location) {
+		assertThatExceptionOfType(ApplicationContextException.class)
+				.isThrownBy(() -> getXsltView(location))
+				.withMessageStartingWith("Invalid XSLT stylesheet location");
 	}
 
 	private org.w3c.dom.Document getDomDocument() throws ParserConfigurationException, SAXException, IOException {
